@@ -1,0 +1,1 @@
+CreateObject("Wscript.Shell").Run "cmd /c py -3.13 windows.py", 0, False
