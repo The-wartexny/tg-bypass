@@ -17,21 +17,22 @@ from colorama import *
 
 init()
 
-DEFAULT_PORT = 1080
-log = logging.getLogger('tg-bypass')
+default_port = 1080
+brand_name = "wartexny bypass"
+log = logging.getLogger('wartexny-bypass')
 
-banner = f'''
-   __            __                               
-  / /_____ _    / /_  __  ______  ____ ___________
- / __/ __ `/   / __ \/ / / / __ \/ __ `/ ___/ ___/
-/ /_/ /_/ /   / /_/ / /_/ / /_/ / /_/ (__  |__  ) 
-\__/\__, /   /_.___/\__, / .___/\__,_/____/____/  
-   /____/          /____/_/                       
+banner = fr'''
+   __           __                               
+  / /_____ _   / /_  __  ______  ____ ___________
+ / __/ __ `/  / __ \/ / / / __ \/ __ `/ ___/ ___/
+/ /_/ /_/ /  / /_/ / /_/ / /_/ / /_/ (__  |__  ) 
+\__/\__, /  /_.___/\__, / .___/\__,_/____/____/  
+   /____/         /____/_/                                            
 
-{Fore.WHITE}fork by {Fore.GREEN}wartexny
+{Fore.WHITE}{brand_name} {Fore.GREEN}by wartexny
 '''
 
-_TG_RANGES = [
+_tg_ranges = [
     # 185.76.151.0/24
     (struct.unpack('!I', _socket.inet_aton('185.76.151.0'))[0],
      struct.unpack('!I', _socket.inet_aton('185.76.151.255'))[0]),
@@ -46,7 +47,7 @@ _TG_RANGES = [
      struct.unpack('!I', _socket.inet_aton('91.108.255.255'))[0]),
 ]
 
-_IP_TO_DC: Dict[str, int] = {
+_ip_to_dc: Dict[str, int] = {
     # DC1
     '149.154.175.50': 1, '149.154.175.51': 1, '149.154.175.54': 1,
     # DC2
@@ -75,7 +76,19 @@ _ws_blacklist: Set[Tuple[int, bool]] = set()
 
 # Rate-limit re-attempts per (dc, is_media)
 _dc_fail_until: Dict[Tuple[int, bool], float] = {}
-_DC_FAIL_COOLDOWN = 60.0  # seconds
+_dc_fail_cooldown = 60.0  # seconds
+
+_network_profile = {
+    "mode": "low_ping",
+    "tcp_nodelay": True,
+    "keepalive": True,
+    "connect_timeout": 6.0,
+    "ws_timeout": 6.0,
+    "fallback_timeout": 6.0,
+    "socks_timeout": 8.0,
+    "init_timeout": 10.0,
+    "buffer_size": 65536,
+}
 
 _ssl_ctx = ssl.create_default_context()
 _ssl_ctx.check_hostname = False
@@ -94,6 +107,43 @@ class WsHandshakeError(Exception):
     def is_redirect(self) -> bool:
         return self.status_code in (301, 302, 303, 307, 308)
 
+def set_network_profile(profile: Optional[dict] = None):
+    if not profile:
+        return
+    _network_profile.update({
+        k: v for k, v in profile.items()
+        if k in _network_profile and v is not None
+    })
+
+def _profile_float(key: str, default: float) -> float:
+    try:
+        return float(_network_profile.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+def _profile_int(key: str, default: int) -> int:
+    try:
+        return int(_network_profile.get(key, default))
+    except (TypeError, ValueError):
+        return default
+
+def _tune_writer_socket(writer: asyncio.StreamWriter):
+    sock = writer.get_extra_info('socket')
+    if not sock:
+        return
+    try:
+        if _network_profile.get("tcp_nodelay", True):
+            sock.setsockopt(_socket.IPPROTO_TCP, _socket.TCP_NODELAY, 1)
+    except Exception:
+        pass
+    try:
+        if _network_profile.get("keepalive", True):
+            sock.setsockopt(_socket.SOL_SOCKET, _socket.SO_KEEPALIVE, 1)
+            if platform.system().lower() == "windows" and hasattr(sock, "ioctl"):
+                sock.ioctl(_socket.SIO_KEEPALIVE_VALS, (1, 30000, 10000))
+    except Exception:
+        pass
+
 def _xor_mask(data: bytes, mask: bytes) -> bytes:
     if not data:
         return data
@@ -103,12 +153,12 @@ def _xor_mask(data: bytes, mask: bytes) -> bytes:
     return bytes(a)
 
 class RawWebSocket:
-    OP_CONTINUATION = 0x0
-    OP_TEXT = 0x1
-    OP_BINARY = 0x2
-    OP_CLOSE = 0x8
-    OP_PING = 0x9
-    OP_PONG = 0xA
+    op_continuation = 0x0
+    op_text = 0x1
+    op_binary = 0x2
+    op_close = 0x8
+    op_ping = 0x9
+    op_pong = 0xA
 
     def __init__(self, reader: asyncio.StreamReader,
                  writer: asyncio.StreamWriter):
@@ -122,7 +172,8 @@ class RawWebSocket:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(ip, 443, ssl=_ssl_ctx,
                                     server_hostname=domain),
-            timeout=min(timeout, 10))
+            timeout=min(timeout, _profile_float("ws_timeout", 6.0)))
+        _tune_writer_socket(writer)
 
         ws_key = base64.b64encode(os.urandom(16)).decode()
         req = (
@@ -182,7 +233,7 @@ class RawWebSocket:
     async def send(self, data: bytes):
         if self._closed:
             raise ConnectionError("WebSocket closed")
-        frame = self._build_frame(self.OP_BINARY, data, mask=True)
+        frame = self._build_frame(self.op_binary, data, mask=True)
         self.writer.write(frame)
         await self.writer.drain()
 
@@ -190,11 +241,11 @@ class RawWebSocket:
         while not self._closed:
             opcode, payload = await self._read_frame()
 
-            if opcode == self.OP_CLOSE:
+            if opcode == self.op_close:
                 self._closed = True
                 try:
                     reply = self._build_frame(
-                        self.OP_CLOSE,
+                        self.op_close,
                         payload[:2] if payload else b'',
                         mask=True)
                     self.writer.write(reply)
@@ -203,9 +254,9 @@ class RawWebSocket:
                     pass
                 return None
 
-            if opcode == self.OP_PING:
+            if opcode == self.op_ping:
                 try:
-                    pong = self._build_frame(self.OP_PONG, payload,
+                    pong = self._build_frame(self.op_pong, payload,
                                              mask=True)
                     self.writer.write(pong)
                     await self.writer.drain()
@@ -213,10 +264,10 @@ class RawWebSocket:
                     pass
                 continue
 
-            if opcode == self.OP_PONG:
+            if opcode == self.op_pong:
                 continue
 
-            if opcode in (self.OP_TEXT, self.OP_BINARY):
+            if opcode in (self.op_text, self.op_binary):
                 return payload
 
             continue
@@ -229,7 +280,7 @@ class RawWebSocket:
         self._closed = True
         try:
             self.writer.write(
-                self._build_frame(self.OP_CLOSE, b'', mask=True))
+                self._build_frame(self.op_close, b'', mask=True))
             await self.writer.drain()
         except Exception:
             pass
@@ -293,7 +344,7 @@ def _human_bytes(n: int) -> str:
 def _is_telegram_ip(ip: str) -> bool:
     try:
         n = struct.unpack('!I', _socket.inet_aton(ip))[0]
-        return any(lo <= n <= hi for lo, hi in _TG_RANGES)
+        return any(lo <= n <= hi for lo, hi in _tg_ranges)
     except OSError:
         return False
 
@@ -347,7 +398,67 @@ class Stats:
                 f"up={_human_bytes(self.bytes_up)} "
                 f"down={_human_bytes(self.bytes_down)}")
 
+    def snapshot(self) -> dict:
+        return {
+            "connections_total": self.connections_total,
+            "connections_ws": self.connections_ws,
+            "connections_tcp_fallback": self.connections_tcp_fallback,
+            "connections_http_rejected": self.connections_http_rejected,
+            "connections_passthrough": self.connections_passthrough,
+            "ws_errors": self.ws_errors,
+            "bytes_up": self.bytes_up,
+            "bytes_down": self.bytes_down,
+            "bytes_up_human": _human_bytes(self.bytes_up),
+            "bytes_down_human": _human_bytes(self.bytes_down),
+            "summary": self.summary(),
+            "ws_blacklist": [
+                f"DC{dc}{'m' if is_media else ''}"
+                for dc, is_media in sorted(_ws_blacklist)
+            ],
+            "cooldowns": {
+                f"DC{dc}{'m' if is_media else ''}": max(
+                    0, round(until - time.monotonic()))
+                for (dc, is_media), until in _dc_fail_until.items()
+                if until > time.monotonic()
+            },
+            "profile": dict(_network_profile),
+        }
+
 _stats = Stats()
+
+def get_stats_snapshot() -> dict:
+    return _stats.snapshot()
+
+async def measure_dc_latency(dc_opt: Dict[int, str],
+                             ws_timeout: Optional[float] = None) -> List[dict]:
+    timeout = ws_timeout or _profile_float("ws_timeout", 6.0)
+    results = []
+    for dc, ip in sorted(dc_opt.items()):
+        best_ms = None
+        best_domain = None
+        error = None
+        for domain in _ws_domains(dc, False):
+            started = time.perf_counter()
+            ws = None
+            try:
+                ws = await RawWebSocket.connect(ip, domain, timeout=timeout)
+                elapsed = (time.perf_counter() - started) * 1000
+                if best_ms is None or elapsed < best_ms:
+                    best_ms = elapsed
+                    best_domain = domain
+            except Exception as exc:
+                error = str(exc) or type(exc).__name__
+            finally:
+                if ws:
+                    await ws.close()
+        results.append({
+            "dc": dc,
+            "ip": ip,
+            "domain": best_domain,
+            "latency_ms": round(best_ms, 1) if best_ms is not None else None,
+            "error": error if best_ms is None else None,
+        })
+    return results
 
 async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
                      dc=None, dst=None, port=None, is_media=False):
@@ -364,7 +475,7 @@ async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
         nonlocal up_bytes, up_packets
         try:
             while True:
-                chunk = await reader.read(65536)
+                chunk = await reader.read(_profile_int("buffer_size", 65536))
                 if not chunk:
                     break
                 _stats.bytes_up += len(chunk)
@@ -426,10 +537,13 @@ async def _bridge_ws(reader, writer, ws: RawWebSocket, label,
 async def _bridge_tcp(reader, writer, remote_reader, remote_writer,
                       label, dc=None, dst=None, port=None,
                       is_media=False):
+    _tune_writer_socket(writer)
+    _tune_writer_socket(remote_writer)
+
     async def forward(src, dst_w, tag):
         try:
             while True:
-                data = await src.read(65536)
+                data = await src.read(_profile_int("buffer_size", 65536))
                 if not data:
                     break
                 if 'up' in tag:
@@ -467,7 +581,7 @@ async def _bridge_tcp(reader, writer, remote_reader, remote_writer,
 async def _pipe(r, w):
     try:
         while True:
-            data = await r.read(65536)
+            data = await r.read(_profile_int("buffer_size", 65536))
             if not data:
                 break
             w.write(data)
@@ -490,7 +604,9 @@ async def _tcp_fallback(reader, writer, dst, port, init, label,
                         dc=None, is_media=False):
     try:
         rr, rw = await asyncio.wait_for(
-            asyncio.open_connection(dst, port), timeout=10)
+            asyncio.open_connection(dst, port),
+            timeout=_profile_float("fallback_timeout", 6.0))
+        _tune_writer_socket(rw)
     except Exception as exc:
         log.warning("[%s] TCP fallback connect to %s:%d failed: %s",
                     label, dst, port, exc)
@@ -506,12 +622,15 @@ async def _tcp_fallback(reader, writer, dst, port, init, label,
 
 async def _handle_client(reader, writer):
     _stats.connections_total += 1
+    _tune_writer_socket(writer)
     peer = writer.get_extra_info('peername')
     label = f"{peer[0]}:{peer[1]}" if peer else "?"
 
     try:
         # -- SOCKS5 greeting --
-        hdr = await asyncio.wait_for(reader.readexactly(2), timeout=10)
+        hdr = await asyncio.wait_for(
+            reader.readexactly(2),
+            timeout=_profile_float("socks_timeout", 8.0))
         if hdr[0] != 5:
             log.debug("[%s] not SOCKS5 (ver=%d)", label, hdr[0])
             writer.close()
@@ -553,7 +672,9 @@ async def _handle_client(reader, writer):
             log.debug("[%s] passthrough -> %s:%d", label, dst, port)
             try:
                 rr, rw = await asyncio.wait_for(
-                    asyncio.open_connection(dst, port), timeout=10)
+                    asyncio.open_connection(dst, port),
+                    timeout=_profile_float("connect_timeout", 6.0))
+                _tune_writer_socket(rw)
             except Exception as exc:
                 log.warning("[%s] passthrough failed to %s: %s: %s", label, dst, type(exc).__name__, str(exc) or "(no message)")
                 writer.write(_socks5_reply(0x05))
@@ -583,7 +704,8 @@ async def _handle_client(reader, writer):
 
         try:
             init = await asyncio.wait_for(
-                reader.readexactly(64), timeout=15)
+                reader.readexactly(64),
+                timeout=_profile_float("init_timeout", 10.0))
         except asyncio.IncompleteReadError:
             log.debug("[%s] client disconnected before init", label)
             return
@@ -598,8 +720,8 @@ async def _handle_client(reader, writer):
 
         # -- Extract DC ID --
         dc, is_media = _dc_from_init(init)
-        if dc is None and dst in _IP_TO_DC:
-            dc = _IP_TO_DC.get(dst)
+        if dc is None and dst in _ip_to_dc:
+            dc = _ip_to_dc.get(dst)
 
         if dc is None or dc not in _dc_opt:
             log.warning("[%s] unknown DC%s for %s:%d -> TCP passthrough",
@@ -649,7 +771,8 @@ async def _handle_client(reader, writer):
                      label, dc, media_tag, dst, port, url, target)
             try:
                 ws = await RawWebSocket.connect(target, domain,
-                                                timeout=10)
+                                                timeout=_profile_float(
+                                                    "ws_timeout", 6.0))
                 all_redirects = False
                 break
             except WsHandshakeError as exc:
@@ -685,11 +808,11 @@ async def _handle_client(reader, writer):
                     "[%s] DC%d%s blacklisted for WS (all 302)",
                     label, dc, media_tag)
             elif ws_failed_redirect:
-                _dc_fail_until[dc_key] = now + _DC_FAIL_COOLDOWN
+                _dc_fail_until[dc_key] = now + _dc_fail_cooldown
             else:
-                _dc_fail_until[dc_key] = now + _DC_FAIL_COOLDOWN
+                _dc_fail_until[dc_key] = now + _dc_fail_cooldown
                 log.info("[%s] DC%d%s WS cooldown for %ds",
-                         label, dc, media_tag, int(_DC_FAIL_COOLDOWN))
+                         label, dc, media_tag, int(_dc_fail_cooldown))
 
             log.info("[%s] DC%d%s -> TCP fallback to %s:%d",
                      label, dc, media_tag, dst, port)
@@ -738,12 +861,13 @@ async def _run(port: int, dc_opt: Dict[int, Optional[str]],
     _server_stop_event = stop_event
 
     server = await asyncio.start_server(
-        _handle_client, host, port)
+        _handle_client, host, port, reuse_address=True)
     _server_instance = server
 
     log.info("=" * 60)
-    log.info("  Telegram WS Bridge Proxy")
+    log.info("  wartexny bypass")
     log.info("  Listening on   %s:%d", host, port)
+    log.info("  Net profile:   %s", _network_profile)
     log.info("  Target DC IPs:")
     for dc in dc_opt.keys():
         ip = dc_opt.get(dc)
@@ -807,8 +931,8 @@ def main():
     cls()
     ap = argparse.ArgumentParser(
         description='Telegram Desktop WebSocket Bridge Proxy')
-    ap.add_argument('--port', type=int, default=DEFAULT_PORT,
-                    help=f'Listen port (default {DEFAULT_PORT})')
+    ap.add_argument('--port', type=int, default=default_port,
+                    help=f'Listen port (default {default_port})')
     ap.add_argument('--host', type=str, default='127.0.0.1',
                     help='Listen host (default 127.0.0.1)')
     ap.add_argument('--dc-ip', metavar='DC:IP', action='append',
@@ -841,3 +965,5 @@ def cls():
 
 if __name__ == '__main__':
     main()
+
+

@@ -46,7 +46,7 @@ exe = EXE(
     a.zipfiles,
     a.datas,
     [],
-    name='TgWsProxy',
+    name='wartexny-bypass',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
