@@ -1,15 +1,22 @@
 # wartexny bypass
 
-Черная брендированная сборка локального SOCKS5-прокси для Telegram Desktop. Прокси перенаправляет Telegram-трафик через WebSocket-соединения к выбранным DC и автоматически откатывается на прямой TCP, если WS недоступен.
+Черная брендированная сборка локального SOCKS5-прокси для Telegram Desktop.
+Прокси перенаправляет Telegram-трафик через WebSocket-соединения к выбранным DC и автоматически откатывается на прямой TCP, если WS недоступен.
 
 Ожидаемый эффект похож на hosts-настройки для Web Telegram: быстрее могут открываться сообщения, медиа, загрузки и скачивания файлов. Реальный результат зависит от провайдера, маршрута и выбранного DC.
+
+## Скачать
+
+Готовая Windows-сборка лежит в релизах:
+
+[Скачать wartexny-bypass.exe](https://github.com/The-wartexny/tg-bypass/releases/latest)
 
 ## Фичи
 
 - Черная GUI-тема и брендинг **wartexny bypass**
-- Трей-меню с быстрым открытием Telegram, настройками, логами и выходом
-- Профили оптимизации: **Низкий пинг** и **Стабильность**
+- Черная панель управления из трея вместо белого Windows-меню
 - Выбор Telegram-клиента при открытии прокси, если установлены Telegram Desktop, AyuGram или другие форки
+- Профили оптимизации: **Низкий пинг** и **Стабильность**
 - TCP_NODELAY для уменьшения задержки маленьких пакетов
 - TCP keepalive для более живучих долгих соединений
 - Настраиваемый таймаут подключения
@@ -32,10 +39,7 @@ Telegram Desktop -> SOCKS5 (127.0.0.1:1080) -> wartexny bypass -> WSS (kws*.web.
 
 ### Windows
 
-```bash
-pip install -r requirements.txt
-python windows.py
-```
+Скачайте `wartexny-bypass.exe` из [latest release](https://github.com/The-wartexny/tg-bypass/releases/latest) и запустите.
 
 При первом запуске откроется окно подключения Telegram Desktop. После этого приложение работает из системного трея.
 
@@ -44,6 +48,13 @@ python windows.py
 Левый клик по иконке открывает черную панель. Нативное белое Windows-меню скрыто.
 
 В черной панели доступны: открытие Telegram, выбор клиента, статус и пинг DC, перезапуск, настройки, логи и выход.
+
+### Запуск из исходников
+
+```bash
+pip install -r requirements.txt
+python windows.py
+```
 
 ### Консольный режим
 
@@ -63,6 +74,8 @@ python proxy/tg_ws_proxy.py [--port PORT] [--dc-ip DC:IP ...] [-v]
 ### Автоматически
 
 Левый клик по иконке в трее -> **Открыть в Telegram**.
+
+Если найдено несколько клиентов, например Telegram Desktop и AyuGram Desktop, приложение спросит, куда добавить прокси.
 
 ### Вручную
 
@@ -93,14 +106,11 @@ Tray-приложение хранит данные в `%APPDATA%/wartexny bypas
 }
 ```
 
-## Сборка exe
+## Сборка exe через Nuitka
 
 ```bash
-pip install pyinstaller
-pyinstaller packaging/windows.spec
+python -m nuitka windows.py --standalone --onefile --enable-plugin=tk-inter --include-package=proxy --include-package-data=customtkinter --include-package=pystray --include-package=PIL --include-package=cryptography --windows-console-mode=disable --windows-icon-from-ico=icon.ico --output-dir=dist_nuitka --output-filename=wartexny-bypass.exe
 ```
-
-Итоговый файл будет называться `wartexny-bypass.exe`.
 
 ## Лицензия
 
